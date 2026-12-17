@@ -12,6 +12,7 @@ const NAV_LINKS = [
   { label: "Docs", href: "/docs" },
   { label: "Architecture", href: "/architecture" },
   { label: "Replication", href: "/replication" },
+  { label: "Performance", href: "/performance" },
 ];
 
 export function Header() {
@@ -79,7 +80,7 @@ export function Header() {
         <div className="flex items-center gap-3 justify-self-end">
           <span className="hidden md:flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.16em] text-white/30">
             <span className="w-1 h-1 rounded-full bg-[#0ea5e9] animate-pulse-dot" />
-            Simulate ready
+            v0.1.0
           </span>
           <a
             href="https://github.com/Far-Beyond-Pulsar/SceneDB"

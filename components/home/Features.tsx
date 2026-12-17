@@ -1,226 +1,243 @@
 "use client";
 
 import React, { useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import OutlineText from "../OutlineText";
 import { cn } from "@/lib/utils";
-import {
-  Boxes,
-  Cpu,
-  Map,
-  MonitorUp,
-  Database,
-  ShieldCheck,
-  Radio,
-  Layers,
-  HardDrive,
-  Box,
-  Network,
-  Link2,
-  type LucideIcon,
-} from "lucide-react";
 
-interface Layer {
-  icon: LucideIcon;
+type Part = {
+  id: string;
   name: string;
-  tag: string;
-  desc: string;
-  chips: string[];
-}
+  line: string;
+  fact: string;
+  detail: string;
+  api: string[];
+};
 
-const LAYERS: Layer[] = [
+type Stage = { id: string; n: string; title: string; question: string; where: "CPU" | "CPU + GPU" | "GPU"; parts: Part[] };
+
+/** Four stages, in the order data moves through them. */
+const STAGES: Stage[] = [
   {
-    icon: Boxes,
-    name: "Storage",
-    tag: "CPU · soa pages",
-    desc: "Fixed-capacity pages of 256 rows with 64-byte aligned columns. Swap-and-pop compaction at frame boundaries rearranges physical rows without breaking stable u64 handles.",
-    chips: ["CellStorage", "Page", "PageLayout", "LivenessMask"],
+    id: "hold",
+    n: "1",
+    title: "Hold",
+    question: "Where does an entity's data live?",
+    where: "CPU",
+    parts: [
+      {
+        id: "storage",
+        name: "Pages",
+        line: "Components are stored in fixed 256-row pages, one column per field.",
+        fact: "256 rows · 64-byte aligned",
+        detail:
+          "Each page holds 256 rows in structure-of-arrays columns, aligned to cache lines. Deleting an entity swaps the last row into the gap at a frame boundary, so storage stays dense while every handle stays valid: handles are stable u64 values, not row numbers.",
+        api: ["CellStorage", "Page", "PageLayout", "LivenessMask"],
+      },
+      {
+        id: "ecs",
+        name: "Archetypes",
+        line: "Entities with the same set of components share a table.",
+        fact: "2 reads to change component set",
+        detail:
+          "The World groups entities by their component set into contiguous columns. A cache of archetype-to-archetype edges makes repeated add/remove a two-read lookup. Spawning a bundle resolves its destination once and writes each column directly; a query resolves archetypes once and then walks rows with pointer arithmetic.",
+        api: ["World", "Bundle", "WorldQuery", "QueryIter"],
+      },
+      {
+        id: "relations",
+        name: "Relations",
+        line: "Entity-to-entity links, like portals and attachments, as a flat table.",
+        fact: "0 allocations per read",
+        detail:
+          "RelationIndex builds a dense columnar view over the World for components where one entity points at another. Only confirmed reciprocal pairs appear; unmatched and conflicting links go to buffers for the caller to resolve. It is rebuilt once per frame boundary and read as slices.",
+        api: ["RelationIndex", "RelationView", "ConflictEntry"],
+      },
+    ],
   },
   {
-    icon: Layers,
-    name: "ECS",
-    tag: "CPU · archetype",
-    desc: "World groups entities by component set into contiguous columns, with an archetype-graph edge cache so repeated insert/remove transitions cost two Vec reads. Bundle spawn resolves the destination archetype once and writes every column directly; queries resolve per-archetype once, then iterate rows by pure pointer arithmetic.",
-    chips: ["World", "Bundle", "WorldQuery", "QueryIter"],
+    id: "ask",
+    n: "2",
+    title: "Query",
+    question: "How do you find things in it?",
+    where: "CPU",
+    parts: [
+      {
+        id: "spatial",
+        name: "Spatial",
+        line: "Box and frustum tests run straight over six float columns.",
+        fact: "AVX2 + NEON = scalar, bit for bit",
+        detail:
+          "Each entity's bounds are six f32 columns (min and max per axis). AABB and frustum queries scan those arrays directly, with no per-entity iteration and no allocation. The SIMD paths are tested against a scalar reference and must match exactly.",
+        api: ["SpatialCell", "Aabb", "Frustum"],
+      },
+      {
+        id: "streaming",
+        name: "Streaming",
+        line: "Decides which cells are loaded, near the camera or pinned.",
+        fact: "3 domains · hysteresis bands",
+        detail:
+          "Cells are classified as Outer, Margin or Inner around one or more observer boxes. Hysteresis bands stop a cell flickering when an observer hovers on a boundary. Persistent pins bypass the rules for cells that must stay resident.",
+        api: ["StreamingGrid", "CellCoord", "Domain", "GridConfig"],
+      },
+    ],
   },
   {
-    icon: Cpu,
-    name: "Spatial",
-    tag: "CPU · simd",
-    desc: "Six dedicated f32 columns hold AABB min/max per axis. AABB and frustum queries scan the arrays directly. No per-entity iteration, no allocation. AVX2 and NEON paths match a scalar reference bit-for-bit.",
-    chips: ["SpatialCell", "Aabb", "Frustum"],
+    id: "gpu",
+    n: "3",
+    title: "Mirror",
+    question: "How does the GPU get a copy?",
+    where: "CPU + GPU",
+    parts: [
+      {
+        id: "mirror",
+        name: "World mirror",
+        line: "Mark a field #[gpu] and it stays in sync with a GPU buffer.",
+        fact: "1 flush per frame",
+        detail:
+          "Build a World with new_with_gpu_mirror and every #[gpu] field registers itself on first insert and flushes inside step(). Once fields upload on first insert; DirtyTracked fields batch into one flush per frame, using a GPU scatter-write pass when many rows change. get_mut returns a guard that writes through when dropped.",
+        api: ["World", "GpuMirrorHandle", "MirrorMode", "Mut"],
+      },
+      {
+        id: "store",
+        name: "Cell store",
+        line: "Per-cell data lives in shared buffers split into regions.",
+        fact: "only changed rows uploaded",
+        detail:
+          "Region-partitioned storage buffers are shared across cells. Dirty tracking uploads only the rows that changed, validates generations, and can rebuild everything after a device loss.",
+        api: ["SceneGpuStore", "RegionPool", "SceneBuffer", "CellGpuState"],
+      },
+      {
+        id: "buffers",
+        name: "Buffer registry",
+        line: "One keyed registry for every GPU buffer the scene owns.",
+        fact: "1 registry",
+        detail:
+          "Row buffers, texture arrays and asset registries resolve through a single keyed GpuBufferRegistry. DynamicGpuBuffer covers pipeline-owned data (cull outputs, draw batches) with automatic growth; GrowableSceneBuffer backs the World mirror.",
+        api: ["GpuBufferRegistry", "DynamicGpuBuffer", "GrowableSceneBuffer", "GenerationMirror"],
+      },
+      {
+        id: "assets",
+        name: "Assets",
+        line: "Meshes, clusters and textures suballocated in video memory.",
+        fact: "validated + rebuildable",
+        detail:
+          "GPU-side asset storage with suballocation, keyed through the buffer registry: geometry, meshes, clusters, textures, meshlets and materials. Each store checks for corruption and can rebuild.",
+        api: ["GeometryArena", "MeshRegistry", "ClusterBuffer", "TextureStore", "MeshletBuffer"],
+      },
+    ],
   },
   {
-    icon: Map,
-    name: "Streaming",
-    tag: "CPU · residency",
-    desc: "Concentric classification into Outer / Margin / Inner domains with hysteresis bands that damp boundary jitter. Multiple observer AABBs, plus persistent pins that bypass the rules.",
-    chips: ["StreamingGrid", "CellCoord", "Domain", "GridConfig"],
-  },
-  {
-    icon: MonitorUp,
-    name: "GPU Store",
-    tag: "GPU · ssbo",
-    desc: "Region-partitioned SSBOs shared across cells. Dirty tracking uploads only changed rows per frame, with generation validation and bulk rebuild for device loss recovery.",
-    chips: ["SceneGpuStore", "RegionPool", "SceneBuffer", "CellGpuState"],
-  },
-  {
-    icon: HardDrive,
-    name: "GPU Buffers",
-    tag: "GPU · one registry",
-    desc: "Row buffers, texture arrays, and asset registries resolve through one keyed GpuBufferRegistry. DynamicGpuBuffer covers pipeline-owned data (cull outputs, draw batches) with transparent growth; GrowableSceneBuffer backs the World mirror.",
-    chips: ["GpuBufferRegistry", "DynamicGpuBuffer", "GrowableSceneBuffer", "GenerationMirror"],
-  },
-  {
-    icon: Database,
-    name: "World Mirror",
-    tag: "CPU+GPU · entity storage",
-    desc: "An archetype ECS with an opt-in GPU mirror: build a World wired via new_with_gpu_mirror and every #[gpu] field auto-registers on first insert and auto-flushes inside step(). No manual dispatch call. Once-mode fields upload on first insert only; DirtyTracked fields batch into one flush per frame, routed through a GPU scatter-write pass when rows churn. get_mut returns a Mut guard that writes through on drop.",
-    chips: ["World", "GpuMirrorHandle", "MirrorMode", "Mut"],
-  },
-  {
-    icon: Box,
-    name: "Assets",
-    tag: "GPU · vram",
-    desc: "GPU-side asset storage with suballocation, keyed through the buffer registry: GeometryArena, MeshRegistry, ClusterBuffer, TextureStore, MeshletBuffer, and MaterialRegistry. Each one carries corruption validation and rebuild gates.",
-    chips: ["GeometryArena", "MeshRegistry", "ClusterBuffer", "TextureStore", "MeshletBuffer"],
-  },
-  {
-    icon: ShieldCheck,
-    name: "Phase Machine",
-    tag: "CPU · compile-time",
-    desc: "FrameDriver owns one frame's progression: SimulateA → SimulateB → Harvest → Boundary (retire → compact → sync). Zero-sized witnesses gate every phase. SimulateA and SimulateB are sealed, so passing the wrong witness won't compile.",
-    chips: ["FrameDriver", "SimulateA", "HarvestPhase", "BoundaryPhase"],
-  },
-  {
-    icon: Network,
-    name: "SceneDb",
-    tag: "CPU+GPU · facade",
-    desc: "SceneDb owns a World, a SubsystemRegistry, and a FrameDriver. step() runs every subsystem's simulate hooks (and flushes any attached mirror); step_gpu() drives Harvest → Boundary. Subsystems register once, hook only the phases they need, and stay callable by name from scripts via #[scenedb_subsystem] / #[subsystem_method].",
-    chips: ["SceneDb", "Subsystem", "SubsystemRegistry", "FrameDriver"],
-  },
-  {
-    icon: Link2,
-    name: "Relations",
-    tag: "CPU · columnar",
-    desc: "For component patterns where one entity points at another (portals, multi-body attachments), RelationIndex builds a dense columnar view over World: confirmed-reciprocal pairs only, with unmatched and conflict buffers for the caller to resolve. Rebuilt once per boundary; reads are zero-allocation slices.",
-    chips: ["RelationIndex", "RelationView", "ConflictEntry"],
-  },
-  {
-    icon: Radio,
-    name: "Replication",
-    tag: "CPU · c0",
-    desc: "Change tracking, delta encoding, interest management, authority, events/RPCs, snapshots, and client-side prediction. Multiplayer lives inside the data layer.",
-    chips: ["ChangeTracker", "Delta", "RelevanceSet", "AuthorityTable", "Snapshot"],
+    id: "sync",
+    n: "4",
+    title: "Sync",
+    question: "How does it all stay consistent?",
+    where: "CPU + GPU",
+    parts: [
+      {
+        id: "phase",
+        name: "Frame phases",
+        line: "A frame runs in fixed phases; the wrong order won't compile.",
+        fact: "compile-time enforced",
+        detail:
+          "FrameDriver walks SimulateA, SimulateB, Harvest, then Boundary (retire, compact, sync). Zero-sized witness types gate each phase, and the simulate phases are sealed, so handing a function the wrong witness is a compile error.",
+        api: ["FrameDriver", "SimulateA", "HarvestPhase", "BoundaryPhase"],
+      },
+      {
+        id: "facade",
+        name: "SceneDb",
+        line: "The facade: one object that owns the world and runs the frame.",
+        fact: "step() · step_gpu()",
+        detail:
+          "SceneDb owns a World, a SubsystemRegistry and a FrameDriver. step() runs each subsystem's simulate hooks and flushes any attached mirror; step_gpu() drives Harvest then Boundary. Subsystems register once, hook only the phases they need, and are callable by name from scripts.",
+        api: ["SceneDb", "Subsystem", "SubsystemRegistry", "FrameDriver"],
+      },
+      {
+        id: "replication",
+        name: "Replication",
+        line: "Change tracking, deltas, interest and prediction for multiplayer.",
+        fact: "11.5 µs / 1 000-entity delta",
+        detail:
+          "Change tracking, delta encoding, interest management, authority, events and RPCs, snapshots and client-side prediction live inside the data layer, riding on the frame boundary.",
+        api: ["ChangeTracker", "Delta", "RelevanceSet", "AuthorityTable", "Snapshot"],
+      },
+    ],
   },
 ];
 
 export function Features() {
-  const [active, setActive] = useState(0);
-  const layer = LAYERS[active];
+  const [sel, setSel] = useState<string>("ecs");
+  const all = STAGES.flatMap((s) => s.parts.map((p) => ({ ...p, stage: s })));
+  const cur = all.find((p) => p.id === sel)!;
 
   return (
     <section className="relative py-24 px-5 lg:px-8">
       <div className="max-w-7xl mx-auto">
-        {/* Section header: anchored left, editorial */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-14">
-          <div>
-            <div className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.22em] text-white/30 mb-4">
-              <span className="text-[#38bdf8]">02 / the stack</span>
-              <span className="w-px h-4 bg-white/20" />
-              <span>select a layer</span>
-            </div>
-            <h2 className="text-[clamp(2rem,4.5vw,3.5rem)] font-bold tracking-[-0.02em] leading-none">
-              Layers of <OutlineText text="data" color="rgba(14, 165, 233, 0.35)" />
-            </h2>
+        <div className="mb-12 max-w-2xl">
+          <div className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.22em] text-white/30 mb-4">
+            <span className="text-[#38bdf8]">02 / architecture</span>
+            <span className="w-px h-4 bg-white/20" />
+            <span>click any part</span>
           </div>
-          <p className="max-w-sm text-sm text-white/40 leading-relaxed font-light">
-            From the archetype ECS and cache-friendly pages to the frame phase machine, each
-            layer is a bounded unit with a single responsibility, and the replication suite rides
-            on top of the frame boundary.
+          <h2 className="text-[clamp(2rem,4.5vw,3.5rem)] font-bold tracking-[-0.02em] leading-none">
+            How data moves through it
+          </h2>
+          <p className="mt-5 text-sm text-white/45 leading-relaxed font-light">
+            Four stages, left to right. Data is held on the CPU, queried, mirrored to the GPU, and kept in step by the
+            frame. Each part below does one job.
           </p>
         </div>
 
-        {/* Inspector: tab rail + detail bay */}
-        <div className="grid lg:grid-cols-[380px_1fr] border-t border-white/[0.07]">
-          {/* Rail */}
-          <div className="lg:border-r border-white/[0.07]">
-            {LAYERS.map((l, i) => (
-              <button
-                key={l.name}
-                onClick={() => setActive(i)}
-                className={cn(
-                  "w-full text-left px-5 py-4 flex items-center gap-4 border-b border-white/[0.05] transition-colors group",
-                  active === i
-                    ? "bg-white/[0.03]"
-                    : "hover:bg-white/[0.02]",
-                )}
-              >
-                <span
-                  className={cn(
-                    "font-mono text-[10px] tracking-[0.14em] transition-colors",
-                    active === i ? "text-[#38bdf8]" : "text-white/25 group-hover:text-white/50",
-                  )}
-                >
-                  {String(i + 1).padStart(2, "0")}
-                </span>
-                <span
-                  className={cn(
-                    "flex-1 font-mono text-[13px] uppercase tracking-[0.16em] transition-colors",
-                    active === i ? "text-white" : "text-white/50 group-hover:text-white/80",
-                  )}
-                >
-                  {l.name}
-                </span>
-                <span
-                  className={cn(
-                    "w-1 h-1 rotate-45 transition-colors",
-                    active === i ? "bg-[#38bdf8]" : "bg-white/15",
-                  )}
-                />
-              </button>
-            ))}
+        <div className="grid lg:grid-cols-4 gap-px bg-white/[0.07] border border-white/[0.07]">
+          {STAGES.map((s, si) => (
+            <div key={s.id} className="bg-black p-5 relative">
+              <div className="flex items-baseline justify-between mb-1">
+                <div className="flex items-baseline gap-3">
+                  <span className="font-mono text-[11px] text-[#38bdf8]">{s.n}</span>
+                  <h3 className="text-lg font-semibold tracking-tight">{s.title}</h3>
+                </div>
+                <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-white/30">{s.where}</span>
+              </div>
+              <p className="text-[13px] text-white/40 mb-5">{s.question}</p>
+              <div className="space-y-2">
+                {s.parts.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => setSel(p.id)}
+                    aria-pressed={sel === p.id}
+                    className={cn(
+                      "w-full text-left rounded-md border p-3.5 transition-colors",
+                      sel === p.id ? "border-[#0ea5e9]/60 bg-[#0ea5e9]/[0.07]" : "border-white/[0.08] hover:border-white/20 hover:bg-white/[0.02]",
+                    )}
+                  >
+                    <div className="text-[14px] font-medium text-white">{p.name}</div>
+                    <div className="mt-1 text-[12px] leading-snug text-white/45">{p.line}</div>
+                  </button>
+                ))}
+              </div>
+              {si < STAGES.length - 1 && (
+                <span aria-hidden className="hidden lg:block absolute -right-[9px] top-6 z-10 text-white/30 bg-black px-0.5 font-mono text-xs">›</span>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="border border-t-0 border-white/[0.07] p-6 lg:p-8 grid lg:grid-cols-[1fr_320px] gap-8">
+          <div>
+            <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-white/30 mb-2">
+              stage {cur.stage.n} · {cur.stage.title}
+            </div>
+            <h3 className="text-xl font-semibold tracking-tight mb-3">{cur.name}</h3>
+            <p className="text-sm text-white/55 leading-relaxed max-w-2xl">{cur.detail}</p>
           </div>
-
-          {/* Detail bay */}
-          <div className="relative p-8 lg:p-12 min-h-[360px] flex flex-col justify-center">
-            {/* Ghost number */}
-            <span className="pointer-events-none absolute -right-2 -top-6 font-bold text-[clamp(6rem,14vw,11rem)] leading-none text-white/[0.04] select-none">
-              {String(active + 1).padStart(2, "0")}
-            </span>
-
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={active}
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                transition={{ duration: 0.28 }}
-              >
-                <div className="flex items-center gap-3 mb-6">
-                  <div className="w-11 h-11 rounded-lg bg-[#0ea5e9]/10 border border-[#0ea5e9]/20 flex items-center justify-center">
-                    <layer.icon className="w-5 h-5 text-[#0ea5e9]" />
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-semibold text-white tracking-tight">{layer.name}</h3>
-                    <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-white/30">
-                      {layer.tag}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-sm text-white/50 leading-relaxed max-w-xl mb-7">{layer.desc}</p>
-                <div className="flex flex-wrap gap-2">
-                  {layer.chips.map((chip) => (
-                    <span
-                      key={chip}
-                      className="font-mono text-[11px] text-[#7dd3fc] bg-[#0ea5e9]/[0.06] border border-[#0ea5e9]/[0.12] rounded px-2.5 py-1"
-                    >
-                      {chip}
-                    </span>
-                  ))}
-                </div>
-              </motion.div>
-            </AnimatePresence>
+          <div>
+            <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-white/30 mb-2">key fact</div>
+            <div className="font-mono text-[13px] text-[#7dd3fc] mb-6">{cur.fact}</div>
+            <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-white/30 mb-2">types</div>
+            <div className="flex flex-wrap gap-1.5">
+              {cur.api.map((c) => (
+                <span key={c} className="font-mono text-[11px] text-[#7dd3fc] bg-[#0ea5e9]/[0.06] border border-[#0ea5e9]/[0.12] rounded px-2 py-0.5">
+                  {c}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
       </div>

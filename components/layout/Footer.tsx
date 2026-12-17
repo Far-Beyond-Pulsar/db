@@ -14,6 +14,7 @@ const SECTIONS = [
       { label: "Documentation", href: "/docs" },
       { label: "Architecture", href: "/architecture" },
       { label: "Replication", href: "/replication" },
+      { label: "Performance", href: "/performance" },
       { label: "GitHub", href: "https://github.com/Far-Beyond-Pulsar/SceneDB" },
     ],
   },

@@ -20,7 +20,7 @@ export function CTASection() {
           className="mb-16"
         >
           <div className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.22em] text-white/30 mb-4">
-            <span className="text-[#38bdf8]">04 / deploy</span>
+            <span className="text-[#38bdf8]">04 / use it</span>
             <span className="w-px h-4 bg-white/20" />
             <span>open source · MIT</span>
           </div>
@@ -40,8 +40,8 @@ export function CTASection() {
           className="flex flex-col sm:flex-row sm:items-center gap-x-10 gap-y-6 border-t border-white/[0.07] pt-8"
         >
           <p className="max-w-md text-sm text-white/45 leading-relaxed font-light">
-            Add the crate to your Cargo.toml and turn your scene into a database. Spatial
-            queries, streaming residency, and replication included. No framework lock-in.
+            Add the crate to your Cargo.toml. Spatial
+            queries, streaming residency and replication are part of it.
           </p>
           <div className="flex flex-wrap items-center gap-x-8 gap-y-4">
             <Link
